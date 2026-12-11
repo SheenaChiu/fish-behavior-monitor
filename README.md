@@ -94,6 +94,38 @@ $$\Delta f_t = f_t - f_{t-1}$$
 
 此設計使訓練資料得以**全自動產出**，部署到新場域時僅需跑一次分群即可建立標籤。詳見 [`build_pseudo_labeled_dataset.py`](build_pseudo_labeled_dataset.py)。
 
+### 基於 ViT 的活力行為分類
+
+以 Vision Transformer (ViT) 作為時序建模主幹，承接感知模組輸出之物件層級時空特徵序列，產生每隻魚之活力等級預測；此模組以無監督偽標籤作為訓練監督訊號，其輸出之活力類別分布則作為多層次健康預警系統之輸入依據。
+
+- **輸入張量 (input tensor)** — 長度為 $T$ 之滑動視窗內，$N$ 隻魚各自之時空特徵序列堆疊於批次維度上，形成形狀 $(N, T, D)$ 之張量，其中 $D=904$ 之組成如下：
+```
+[ 0 : 384] Global Feature 場景層級語意特徵 (DINOv2-S CLS token)
+[384 : 392] Motion State 軌跡幾何資訊 (前後偵測框座標)
+[392 : 648] Object Feature 物件層級語意特徵
+[648 : 904] Δ Object Feature 相鄰影格語意差分運動描述
+```
+
+- **特徵投影 (linear projection)** — 以 Linear Projector 將 904 維串接特徵映射至 384 維 token，並加入可學習之位置編碼 (positional encoding)，使模型能辨識時序順序：
+
+$$F_{proj} \in \mathbb{R}^{N \times T \times 384}$$
+
+- **ViT 編碼器 (ViT encoder)** — 4 層 Transformer Block 堆疊，自注意力機制僅於單一魚之時序維度 $T$ 上運作，於單次前向計算中平行處理畫面內所有魚之活力分類。採輕量化 4 層設計以在模型容量與訓練資料規模之間取得平衡,避免過擬合。
+
+- **分類頭 (classification head)** — 序列末端取對應之類別 token $F_{cls} \in \mathbb{R}^{N \times 384}$,經 MLP Head 投影至三維類別空間,由 softmax 輸出每隻魚之活力等級機率分布:
+
+$$V_{i,c} = \mathrm{softmax}\bigl(\mathrm{MLP}(F_{cls,i})\bigr)_c, \quad V \in \mathbb{R}^{N \times 3}$$
+
+- **訓練監督 (training supervision)** — 以無監督偽標籤階段 GMM 所得之 cluster 標籤 (cluster 0 / 1 / 2) 經 `LABEL_MAP` 對映至低/中/高活力,作為監督訊號。損失函數採多類別交叉熵 (Categorical Cross-Entropy Loss):
+
+$$L_{cls} = -\frac{1}{N}\sum_{i=1}^{N}\sum_{c=1}^{C} y_{i,c}\log(\hat{y}_{i,c})$$
+
+  並導入類別平衡取樣策略 (class-balanced sampling) 以逆頻率動態調整取樣機率,緩解自然場域中高/中/低活力樣本分布失衡所造成之訓練偏差。
+
+- **階段式訓練 (stage-wise training)** — DINOv2-S 骨幹全程凍結,RF-DETR 解碼器與 Association Head 於先前階段訓練完成後均已凍結;本階段僅對 ViT 編碼器與 MLP Head 之參數執行反向傳播,以確保輸入時空特徵之一致性,避免上游特徵表徵之變動對分類器造成訓練不穩定。優化器採 AdamW,並以驗證集最佳之權重作為最終推論階段之部署基礎。
+
+詳見 [`predict_vitality.py`](predict_vitality.py)。
+
 ### 多層次健康預警
 
 ViT 輸出的活力分類僅是訊號來源，實際異常判斷由兩種角度整合：
