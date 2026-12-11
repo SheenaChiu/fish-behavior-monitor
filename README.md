@@ -237,7 +237,7 @@ python inference.py --video sample.mp4 ...
 本流程需從原始影片開始重跑整個 pipeline。簡要步驟如下（詳見 [`docs/TRAINING.md`](docs/TRAINING.md)）：
 
 ```bash
-# 1. RF-DETR 偵測器訓練（需 COCO 格式魚隻標註）
+# 1. 物件偵測器訓練（需 COCO 格式魚隻標註）
 python train_detector.py --dataset_dir output/coco_fish ...
 
 # 2. 以 SAM 3 產生高信心軌跡作為偽標籤
