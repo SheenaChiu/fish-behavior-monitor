@@ -78,8 +78,7 @@ https://github.com/user-attachments/assets/adace363-7aa3-4002-83ad-b4d3b02a8167
 
 $$\Delta f_t = f_t - f_{t-1}$$
 
-此 256 維差分向量承載語意層級的動作資訊（例如姿態變化、游動方向轉換），無須任何額外模型。此特徵與全域 CLS、物件 embedding、bbox、bbox 差分共同構成 904 維時序輸入：
-
+此 256 維差分向量承載語意層級的動作資訊（例如姿態變化、游動方向轉換），無須任何額外模型。
 ```
 [0:384]    global_emb      場景級 CLS token
 [384:640]  object_emb      物件級 query embedding
@@ -92,39 +91,23 @@ $$\Delta f_t = f_t - f_{t-1}$$
 
 魚隻活力沒有客觀的 ground truth，人工標註又耗時且主觀。本系統以 GMM 於 6 維運動學 + 語意統計特徵（平均速度、總位移、方向變化率、語意差分統計量 qd_mean / qd_std / qd_p95）做自動分群，將每條軌跡歸類至 3 群，再以人工判定每群對應之活力等級。
 
-此設計使訓練資料得以**全自動產出**，部署到新場域時僅需跑一次分群即可建立標籤。詳見 [`build_pseudo_labeled_dataset.py`](build_pseudo_labeled_dataset.py)。
+此設計使訓練資料得以免除逐幀人工標註，部署到新場域時僅需跑一次分群即可建立標籤。詳見 [`build_pseudo_labeled_dataset.py`](build_pseudo_labeled_dataset.py)。
 
 ### 基於 ViT 的活力行為分類
 
-以 Vision Transformer (ViT) 作為時序建模主幹，承接感知模組輸出之物件層級時空特徵序列，產生每隻魚之活力等級預測；此模組以無監督偽標籤作為訓練監督訊號，其輸出之活力類別分布則作為多層次健康預警系統之輸入依據。
+主流視訊行為辨識多以 3D CNN 或大型視訊 Transformer 直接自原始像素建模，輸出多為整段影片之單一類別，且骨幹不與偵測、追蹤共用。本系統直接重用前段共享骨幹所抽出之 904 維物件層級時空特徵作為 ViT 輸入，將畫面中每隻魚堆疊於批次維度，自注意力僅於單一魚之時序維度運作，單次前向即可平行完成所有魚之活力分類。單幀 904 維特徵之組成如下：
 
-- **輸入張量 (input tensor)** — 長度為 $T$ 之滑動視窗內，$N$ 隻魚各自之時空特徵序列堆疊於批次維度上，形成形狀 $(N, T, D)$ 之張量，其中 $D=904$ 之組成如下：
-```
-[ 0 : 384] Global Feature 場景層級語意特徵 (DINOv2-S CLS token)
-[384 : 392] Motion State 軌跡幾何資訊 (前後偵測框座標)
-[392 : 648] Object Feature 物件層級語意特徵
-[648 : 904] Δ Object Feature 相鄰影格語意差分運動描述
-```
+​```
+[0:384]    global_emb      場景級 CLS token
+[384:640]  object_emb      物件級 query embedding
+[640:896]  query_diff      語意運動特徵 (Δf_t)
+[896:900]  bbox            正規化後邊界框 (x, y, w, h)
+[900:904]  bbox_diff       邊界框時序差分
+​```
 
-- **特徵投影 (linear projection)** — 以 Linear Projector 將 904 維串接特徵映射至 384 維 token，並加入可學習之位置編碼 (positional encoding)，使模型能辨識時序順序：
+於長度 $T$ 之滑動視窗內，$N$ 隻魚各自之特徵序列堆疊為形狀 $(N, T, 904)$ 之張量送入 ViT。考量水下活力資料集規模相較公開大型動作資料集明顯偏小，模型僅堆疊 **4 層 Transformer Block**，於時序建模能力與訓練資料規模之間取得平衡並降低過擬合風險。
 
-$$F_{proj} \in \mathbb{R}^{N \times T \times 384}$$
-
-- **ViT 編碼器 (ViT encoder)** — 4 層 Transformer Block 堆疊，自注意力機制僅於單一魚之時序維度 $T$ 上運作，於單次前向計算中平行處理畫面內所有魚之活力分類。採輕量化 4 層設計以在模型容量與訓練資料規模之間取得平衡,避免過擬合。
-
-- **分類頭 (classification head)** — 序列末端取對應之類別 token $F_{cls} \in \mathbb{R}^{N \times 384}$,經 MLP Head 投影至三維類別空間,由 softmax 輸出每隻魚之活力等級機率分布:
-
-$$V_{i,c} = \mathrm{softmax}\bigl(\mathrm{MLP}(F_{cls,i})\bigr)_c, \quad V \in \mathbb{R}^{N \times 3}$$
-
-- **訓練監督 (training supervision)** — 以無監督偽標籤階段 GMM 所得之 cluster 標籤 (cluster 0 / 1 / 2) 經 `LABEL_MAP` 對映至低/中/高活力,作為監督訊號。損失函數採多類別交叉熵 (Categorical Cross-Entropy Loss):
-
-$$L_{cls} = -\frac{1}{N}\sum_{i=1}^{N}\sum_{c=1}^{C} y_{i,c}\log(\hat{y}_{i,c})$$
-
-  並導入類別平衡取樣策略 (class-balanced sampling) 以逆頻率動態調整取樣機率,緩解自然場域中高/中/低活力樣本分布失衡所造成之訓練偏差。
-
-- **階段式訓練 (stage-wise training)** — DINOv2-S 骨幹全程凍結,RF-DETR 解碼器與 Association Head 於先前階段訓練完成後均已凍結;本階段僅對 ViT 編碼器與 MLP Head 之參數執行反向傳播,以確保輸入時空特徵之一致性,避免上游特徵表徵之變動對分類器造成訓練不穩定。優化器採 AdamW,並以驗證集最佳之權重作為最終推論階段之部署基礎。
-
-詳見 [`predict_vitality.py`](predict_vitality.py)。
+訓練以前節 GMM 分群所得之活力等級偽標籤為監督，採多類別交叉熵損失並導入**類別平衡取樣**，以緩解自然場域中高活力樣本過多、低活力樣本稀少之長尾分布；DINOv2-S 骨幹、RF-DETR decoder 與 Association Head 於先前階段完成訓練後全程凍結，僅更新 ViT 編碼器參數。訓練腳本見 [`train_vitality_classifier.py`](train_vitality_classifier.py)，推論腳本見 [`predict_vitality.py`](predict_vitality.py)。
 
 ### 多層次健康預警
 
