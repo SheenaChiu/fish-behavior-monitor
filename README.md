@@ -100,7 +100,9 @@ $$\Delta f_t = f_t - f_{t-1}$$
 
 於長度 $T$ 之滑動視窗內， $N$ 隻魚各自之特徵序列堆疊為形狀 $(N, T, 904)$ 之張量送入 ViT。考量水下活力資料集規模相較公開大型動作資料集明顯偏小，模型僅堆疊 **4 層 Transformer Block**，於時序建模能力與訓練資料規模之間取得平衡並降低過擬合風險。
 
-訓練以前節 GMM 分群所得之活力等級偽標籤為監督，採多類別交叉熵損失並導入**類別平衡取樣**，以緩解自然場域中高活力樣本過多、低活力樣本稀少之長尾分布；DINOv2-S 骨幹、RF-DETR decoder 與 Association Head 於先前階段完成訓練後全程凍結，僅更新 ViT 編碼器參數。訓練腳本見 [`train_vitality_classifier.py`](train_vitality_classifier.py)，推論腳本見 [`predict_vitality.py`](predict_vitality.py)。
+訓練以前節 GMM 分群所得之活力等級偽標籤為監督，採多類別交叉熵損失並導入**類別平衡取樣**，以緩解自然場域中高活力樣本過多、低活力樣本稀少之長尾分布；DINOv2-S 骨幹、物件偵測器 與 Association Head 於先前階段完成訓練後全程凍結，僅更新 ViT 編碼器參數。
+本模組最終將單一窗格內之高維時空特徵序列轉為畫面中每隻魚之**高／中／低**活力等級預測，作為下游健康預警系統之判斷依據。
+詳見 [`train_vitality_classifier.py`](train_vitality_classifier.py) 與 [`predict_vitality.py`](predict_vitality.py)。
 
 ### 多層次健康預警
 
