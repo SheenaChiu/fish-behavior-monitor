@@ -46,11 +46,10 @@ https://github.com/user-attachments/assets/adace363-7aa3-4002-83ad-b4d3b02a8167
 
 ### 共享骨幹網路
 
-傳統視訊理解系統中，偵測、追蹤、動作辨識通常各自使用不同的 backbone，造成計算冗餘。本系統將 DINOv2-S/14 作為單一凍結骨幹，三項下游任務共用其輸出：
+傳統視訊理解系統中，偵測與追蹤通常各自使用不同的 backbone，造成計算冗餘。本系統將 DINOv2-S/14 作為單一凍結骨幹，兩項下游任務共用其輸出：
 
 - **場景層級特徵** — DINOv2 的 CLS token（384 維）直接作為時序分類器的全域場景輸入
 - **物件層級特徵** — RF-DETR decoder 的 query embedding（256 維）同時供應偵測頭與個體識別
-- **時序運動特徵** — 相鄰 frame 的 query embedding 差分 $\Delta f_t = f_t - f_{t-1}$ 取代傳統光流
 
 為使 RF-DETR 的 DINOv2 內部表徵可被外部存取，原版骨幹經兩項修改：切換為非 windowed-attention 的純 DINOv2-S/14、新增 CLS token 的對外輸出介面。詳見 [`rfdetr/MODIFICATIONS.md`](rfdetr/MODIFICATIONS.md)。
 
